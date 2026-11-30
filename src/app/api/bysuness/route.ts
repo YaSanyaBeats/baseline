@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDB } from '@/lib/db/getDB';
+import { BOOKINGS_LIVE_COLLECTION } from '@/lib/beds24/bookingSyncWindow';
 import { ObjectId } from 'mongodb';
 
 async function getBusynessPerRoom(propertyId: number, room: any, roomTypeId: number) {
     const db = await getDB();
-    const bookings = db.collection('bookings');
+    const bookings = db.collection(BOOKINGS_LIVE_COLLECTION);
     
     // Получаем текущую дату
     const now = new Date();
@@ -24,7 +25,6 @@ async function getBusynessPerRoom(propertyId: number, room: any, roomTypeId: num
         unitId: +room.id,
         /** Тип номера (Beds24 room / listing): при совпадающих unitId у разных roomType иначе возвращаются чужие брони. */
         $or: [{ roomId: roomTypeId }, { roomID: roomTypeId }],
-        status: { $nin: ['inquiry'] },
         $and: [
             { arrival: { $lte: endDate.toISOString().split('T')[0] } },
             { departure: { $gte: startDate.toISOString().split('T')[0] } }

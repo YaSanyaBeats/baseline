@@ -14,7 +14,9 @@ import {
 } from '@mui/material';
 import Image from 'next/image';
 import { useEffect, useRef } from 'react';
-import { FAQ_SECTIONS, FAQ_TITLE, type FaqBlock } from './faqContent';
+import { useTranslation } from '@/i18n/useTranslation';
+import { FAQ_SECTIONS, FAQ_SUBTITLE, FAQ_TITLE, FAQ_TOC_LABEL, type FaqBlock, type FaqSection } from './faqContent';
+import { FAQ_SECTIONS_EN, FAQ_SUBTITLE_EN, FAQ_TITLE_EN, FAQ_TOC_LABEL_EN } from './faqContent.en';
 
 const protectedSurfaceSx = {
     userSelect: 'none',
@@ -148,6 +150,12 @@ function FaqBlocks({ blocks }: { blocks: FaqBlock[] }) {
 
 export default function OwnerFaq() {
     const rootRef = useRef<HTMLDivElement>(null);
+    const { language } = useTranslation();
+    const isEnglish = language === 'en';
+    const title = isEnglish ? FAQ_TITLE_EN : FAQ_TITLE;
+    const subtitle = isEnglish ? FAQ_SUBTITLE_EN : FAQ_SUBTITLE;
+    const tocLabel = isEnglish ? FAQ_TOC_LABEL_EN : FAQ_TOC_LABEL;
+    const sections: FaqSection[] = isEnglish ? FAQ_SECTIONS_EN : FAQ_SECTIONS;
 
     useEffect(() => {
         const root = rootRef.current;
@@ -202,18 +210,18 @@ export default function OwnerFaq() {
             sx={{ maxWidth: 980, ...protectedSurfaceSx }}
         >
             <Typography variant="h4" sx={{ fontWeight: 650, letterSpacing: '-0.02em' }}>
-                {FAQ_TITLE}
+                {title}
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                Практика компании на октябрь 2026 года
+                {subtitle}
             </Typography>
 
             <Paper variant="outlined" sx={{ mt: 2, p: 2 }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 650, mb: 1 }}>
-                    Содержание
+                    {tocLabel}
                 </Typography>
                 <Box component="ol" sx={{ m: 0, pl: 2.5, '& li': { mt: 0.5 } }}>
-                    {FAQ_SECTIONS.map((section) => (
+                    {sections.map((section) => (
                         <li key={section.id}>
                             <Link href={`#${section.id}`} underline="hover" color="inherit" sx={{ fontSize: '0.95rem' }}>
                                 {section.title}
@@ -223,7 +231,7 @@ export default function OwnerFaq() {
                 </Box>
             </Paper>
 
-            {FAQ_SECTIONS.map((section) => (
+            {sections.map((section) => (
                 <Box
                     key={section.id}
                     id={section.id}

@@ -213,6 +213,20 @@ export default function Page() {
             </Box>
 
             <Typography variant="h4" sx={{ mb: 2 }}>
+                Комнаты броней с ноября 2026
+            </Typography>
+            <Alert severity="info" sx={{ mb: 2 }}>
+                Переносит транзакции с месяцем отчёта ноябрь 2026 и позже на юнит из брони Beds24.
+                Комната определяется по типу номера и unitId. Если юнит не однозначен, запись не
+                меняется.
+            </Alert>
+            <Box sx={{ mb: 4 }}>
+                <Link href="/dashboard/accountancy/migration/fix-booking-rooms">
+                    <Button variant="contained">Открыть привязку к комнате брони</Button>
+                </Link>
+            </Box>
+
+            <Typography variant="h4" sx={{ mb: 2 }}>
                 Миграция: комнаты (unit id → имя)
             </Typography>
             <Alert severity="info" sx={{ mb: 2 }}>

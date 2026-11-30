@@ -188,3 +188,55 @@ export function resolveBookingAccountingPlacement(
               undefined;
     return { accountingObjectId, unitName };
 }
+
+export type ExactBookingRoom = {
+    accountingObjectId: number;
+    unitName: string;
+};
+
+/**
+ * Комната брони без запасного варианта.
+ * У мультиобъекта roomId брони должен совпасть с одним типом номера,
+ * а unitId — ровно с одним юнитом этого типа.
+ * Если объект не развёрнут по типам, unitId должен встретиться в property один раз.
+ */
+export function resolveBookingRoomExactly(
+    rawObjects: readonly RawBedsObjectForRoom[],
+    booking: BookingAccountingPlacementInput,
+): ExactBookingRoom | null {
+    const propertyId = asFiniteNumber(booking.propertyId);
+    const unitId = asFiniteNumber(booking.unitId);
+    const listedRoomId = asFiniteNumber(booking.roomId) ?? asFiniteNumber(booking.roomID);
+    if (propertyId == null || unitId == null) return null;
+    const doc = rawObjects.find((item) => item?.id === propertyId);
+    if (!doc) return null;
+
+    if (roomTypesAreAccountingObjects(doc)) {
+        if (listedRoomId == null) return null;
+        const roomTypes = (doc.roomTypes ?? []).filter((rt) => rt?.id === listedRoomId);
+        if (roomTypes.length !== 1) return null;
+        const roomType = roomTypes[0];
+        if (!roomType || typeof roomType.id !== 'number') return null;
+        const units = (roomType.units ?? []).filter((unit) => unit?.id === unitId);
+        if (units.length !== 1 || !units[0]) return null;
+        return {
+            accountingObjectId: roomType.id,
+            unitName: unitLabel(units[0], unitId),
+        };
+    }
+
+    const found: { id?: number; name?: string }[] = [];
+    for (const roomType of doc.roomTypes ?? []) {
+        for (const unit of roomType?.units ?? []) {
+            if (unit?.id === unitId) found.push(unit);
+        }
+    }
+    if (found.length !== 1 || !found[0]) return null;
+    const firstRoomTypeId = doc.roomTypes?.[0]?.id;
+    const accountingObjectId =
+        propertyId > 0 && typeof firstRoomTypeId === 'number' ? firstRoomTypeId : propertyId;
+    return {
+        accountingObjectId,
+        unitName: unitLabel(found[0], unitId),
+    };
+}

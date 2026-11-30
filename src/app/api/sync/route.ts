@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Beds24Connect } from '@/lib/beds24/Beds24Connect';
-import { bookingsSyncArrivalFrom } from '@/lib/beds24/bookingSyncWindow';
+import {
+    BOOKINGS_LIVE_COLLECTION,
+    bookingsLiveArrivalFrom,
+    bookingsSyncArrivalFrom,
+    isBookingBeforeSyncWindow,
+} from '@/lib/beds24/bookingSyncWindow';
 import { mergeBookingsPreservingPast } from '@/lib/beds24/bookingSyncMerge';
 import { replaceCollection } from '@/lib/beds24/replaceCollection';
 import { writeBookingSyncJournal, type Beds24SyncJournalSource } from '@/lib/beds24/syncJournal';
@@ -154,6 +159,7 @@ async function syncData(type: string, source: Beds24SyncJournalSource) {
     const beds24 = new Beds24Connect();
     beds24.respectRateLimits = true;
     const bookingsArrivalFrom = type === 'bookings' ? bookingsSyncArrivalFrom() : undefined;
+    const liveArrivalFrom = type === 'bookings' ? bookingsLiveArrivalFrom() : undefined;
     const all: Record<string, unknown>[] = [];
     let nextPageIsExist = true;
     let page = 1;
@@ -161,17 +167,21 @@ async function syncData(type: string, source: Beds24SyncJournalSource) {
     try {
         while (nextPageIsExist) {
             console.log('start sync');
-            const pageResult = await fetchBeds24Page(beds24, type, page, bookingsArrivalFrom);
+            const pageResult = await fetchBeds24Page(beds24, type, page, liveArrivalFrom ?? bookingsArrivalFrom);
             all.push(...pageResult.data);
             nextPageIsExist = pageResult.nextPageExists;
             console.log(`Page ${page}: ${pageResult.data.length}. ${beds24.rateLimitStatus()}`);
             page++;
         }
 
-        if (type === 'bookings' && bookingsArrivalFrom) {
-            const merged = await mergeBookingsPreservingPast(db, all, bookingsArrivalFrom);
+        if (type === 'bookings' && bookingsArrivalFrom && liveArrivalFrom) {
+            await replaceCollection(db, BOOKINGS_LIVE_COLLECTION, all);
+            const accountingIncoming = all.filter(
+                (doc) => !isBookingBeforeSyncWindow(doc.arrival, bookingsArrivalFrom),
+            );
+            const merged = await mergeBookingsPreservingPast(db, accountingIncoming, bookingsArrivalFrom);
             console.log(
-                `bookings sync finished from ${bookingsArrivalFrom}: kept ${merged.kept} earlier bookings, replaced ${merged.replaced}, skipped ${merged.skippedTotal}`,
+                `bookings sync finished from ${bookingsArrivalFrom}: kept ${merged.kept} earlier bookings, replaced ${merged.replaced}, skipped ${merged.skippedTotal}. Live calendar replaced with ${all.length} bookings from ${liveArrivalFrom}`,
             );
             await writeBookingSyncJournal(db, {
                 createdAt: new Date(),
@@ -179,7 +189,7 @@ async function syncData(type: string, source: Beds24SyncJournalSource) {
                 source,
                 status: 'success',
                 arrivalFrom: bookingsArrivalFrom,
-                incoming: all.length,
+                incoming: accountingIncoming.length,
                 kept: merged.kept,
                 replaced: merged.replaced,
                 preservedClosed: merged.preservedClosed,

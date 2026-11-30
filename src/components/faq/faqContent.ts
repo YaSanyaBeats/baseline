@@ -15,6 +15,10 @@ export type FaqSection = {
 
 export const FAQ_TITLE = 'FAQ к договору REMTA — Holy Cow Phuket';
 
+export const FAQ_SUBTITLE = 'Практика компании на октябрь 2026 года';
+
+export const FAQ_TOC_LABEL = 'Содержание';
+
 export const FAQ_SECTIONS: FaqSection[] = [
     {
         id: 'how-to-read',
