@@ -9,6 +9,7 @@ import {
     Stack,
     Paper,
     Chip,
+    Checkbox,
     FormControl,
     InputLabel,
     Select,
@@ -34,6 +35,7 @@ import { Add as AddIcon, Remove as RemoveIcon, Warning as WarningIcon,
     Lock as LockIcon,
     ChevronLeft as ChevronLeftIcon,
     ChevronRight as ChevronRightIcon,
+    Delete as DeleteIcon,
 } from "@mui/icons-material";
 import { useUser } from "@/providers/UserProvider";
 import { useSnackbar } from "@/providers/SnackbarContext";
@@ -224,6 +226,8 @@ const OP_TABLE_SELECT_WIDTH_PX = 104;
 const OP_TABLE_SOURCE_RECIPIENT_COL_WIDTH_PX = 220;
 /** Колонка действий (подтранзакция, просмотр, удаление) */
 const OP_TABLE_ACTIONS_COL_WIDTH_PX = 120;
+/** Крайняя правая колонка: выбор строк для массового удаления */
+const OP_TABLE_BULK_SELECT_COL_WIDTH_PX = 40;
 /** Ширина Select «Категория» (max-width текста в ячейке) */
 const OP_TABLE_CAT_SELECT_WIDTH_PX = 260;
 /** Колонка «Категория» */
@@ -240,7 +244,7 @@ const OP_TABLE_SHARE_COL_WIDTH_PX = 108;
 const OP_TABLE_REPORT_AMOUNT_COL_WIDTH_PX = 128;
 const OP_TABLE_DELTA_COL_WIDTH_PX = 96;
 /** Число колонок таблицы операций (для group header colSpan) */
-const OP_TABLE_COL_COUNT = 16;
+const OP_TABLE_COL_COUNT = 17;
 /** Минимальная ширина таблицы (сумма колонок), чтобы колонки не схлопывались до нуля */
 const OP_TABLE_MIN_WIDTH_PX =
     44 +
@@ -255,7 +259,12 @@ const OP_TABLE_MIN_WIDTH_PX =
     OP_TABLE_DIVISIBILITY_COL_WIDTH_PX +
     OP_TABLE_SHARE_COL_WIDTH_PX * 3 +
     OP_TABLE_SOURCE_RECIPIENT_COL_WIDTH_PX * 2 +
-    OP_TABLE_ACTIONS_COL_WIDTH_PX;
+    OP_TABLE_ACTIONS_COL_WIDTH_PX +
+    OP_TABLE_BULK_SELECT_COL_WIDTH_PX;
+
+function isOperationRowBulkDeletable(row: OperationRow): boolean {
+    return !row.readOnlySynthetic && !row.isPendingDraft && !row.periodLocked && Boolean(row.entityId);
+}
 
 const opTableSelectFormSx = {
     width: OP_TABLE_SELECT_WIDTH_PX,
@@ -695,6 +704,10 @@ export default function Page() {
     const [operationToDelete, setOperationToDelete] = useState<OperationRow | null>(null);
     const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
     const [operationDeletingId, setOperationDeletingId] = useState<string | null>(null);
+    const [selectedOperationIds, setSelectedOperationIds] = useState<Set<string>>(() => new Set());
+    const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+    const [bulkDeleteRows, setBulkDeleteRows] = useState<OperationRow[]>([]);
+    const [bulkDeleting, setBulkDeleting] = useState(false);
     /** Ключи групп операций (включая `none`), свёрнутых в аккордеоне */
     const [collapsedOperationGroups, setCollapsedOperationGroups] = useState<Set<string>>(
         () => new Set(),
@@ -1912,6 +1925,34 @@ export default function Page() {
         reportMonthsInFilter,
         isDateInRange,
     ]);
+
+    const selectableOperationRows = useMemo(
+        () => operationGroups.flatMap((group) => group.rows.filter(isOperationRowBulkDeletable)),
+        [operationGroups],
+    );
+
+    const selectedOperationCount = useMemo(
+        () => selectableOperationRows.filter((row) => selectedOperationIds.has(row.id)).length,
+        [selectableOperationRows, selectedOperationIds],
+    );
+
+    const allSelectableOperationsSelected =
+        selectableOperationRows.length > 0 && selectedOperationCount === selectableOperationRows.length;
+    const someSelectableOperationsSelected =
+        selectedOperationCount > 0 && !allSelectableOperationsSelected;
+
+    useEffect(() => {
+        const validIds = new Set(selectableOperationRows.map((row) => row.id));
+        setSelectedOperationIds((prev) => {
+            let changed = false;
+            const next = new Set<string>();
+            for (const id of prev) {
+                if (validIds.has(id)) next.add(id);
+                else changed = true;
+            }
+            return changed ? next : prev;
+        });
+    }, [selectableOperationRows]);
 
     const visibleBookingIdsKey = useMemo(() => {
         const ids = operationGroups
@@ -3658,6 +3699,109 @@ export default function Page() {
         }
     };
 
+    const handleToggleOperationSelected = useCallback((row: OperationRow) => {
+        if (!isOperationRowBulkDeletable(row)) return;
+        setSelectedOperationIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(row.id)) next.delete(row.id);
+            else next.add(row.id);
+            return next;
+        });
+    }, []);
+
+    const handleToggleSelectAllOperations = useCallback(() => {
+        setSelectedOperationIds((prev) => {
+            const ids = selectableOperationRows.map((row) => row.id);
+            const allSelected = ids.length > 0 && ids.every((id) => prev.has(id));
+            const next = new Set(prev);
+            if (allSelected) {
+                for (const id of ids) next.delete(id);
+            } else {
+                for (const id of ids) next.add(id);
+            }
+            return next;
+        });
+    }, [selectableOperationRows]);
+
+    const handleBulkDeleteOpen = () => {
+        const rows = selectableOperationRows.filter((row) => selectedOperationIds.has(row.id));
+        if (rows.length === 0) return;
+        setBulkDeleteRows(rows);
+        setBulkDeleteOpen(true);
+    };
+
+    const handleBulkDeleteCancel = () => {
+        if (bulkDeleting) return;
+        setBulkDeleteOpen(false);
+        setBulkDeleteRows([]);
+    };
+
+    const handleBulkDeleteConfirm = async () => {
+        if (bulkDeleteRows.length === 0) return;
+        setBulkDeleting(true);
+        try {
+            const results = await Promise.all(
+                bulkDeleteRows.map(async (row) => {
+                    if (!row.entityId) return { row, success: false, message: '' };
+                    try {
+                        const res =
+                            row.type === 'expense'
+                                ? await deleteExpense(row.entityId)
+                                : await deleteIncome(row.entityId);
+                        return { row, success: Boolean(res.success), message: res.message ?? '' };
+                    } catch (error) {
+                        return {
+                            row,
+                            success: false,
+                            message: resolveApiErrorMessage(error, t('common.serverError')),
+                        };
+                    }
+                }),
+            );
+            const deleted = results.filter((result) => result.success);
+            const failed = results.length - deleted.length;
+            const deletedExpenseIds = new Set(
+                deleted.filter((result) => result.row.type === 'expense').map((result) => result.row.entityId),
+            );
+            const deletedIncomeIds = new Set(
+                deleted.filter((result) => result.row.type === 'income').map((result) => result.row.entityId),
+            );
+            if (deletedExpenseIds.size > 0) {
+                setExpenses((prev) => prev.filter((expense) => !expense._id || !deletedExpenseIds.has(expense._id)));
+            }
+            if (deletedIncomeIds.size > 0) {
+                setIncomes((prev) => prev.filter((income) => !income._id || !deletedIncomeIds.has(income._id)));
+            }
+            if (deleted.length > 0) {
+                const deletedRowIds = new Set(deleted.map((result) => result.row.id));
+                setSelectedOperationIds((prev) => {
+                    const next = new Set(prev);
+                    for (const id of deletedRowIds) next.delete(id);
+                    return next;
+                });
+            }
+            const message =
+                failed === 0
+                    ? t('accountancy.deleteSelectedSuccess').replace('{{count}}', String(deleted.length))
+                    : deleted.length === 0
+                      ? results.find((result) => result.message)?.message || t('common.serverError')
+                      : t('accountancy.deleteSelectedPartial')
+                            .replace('{{ok}}', String(deleted.length))
+                            .replace('{{failed}}', String(failed));
+            setSnackbar({
+                open: true,
+                message,
+                severity: failed === 0 ? 'success' : 'error',
+            });
+            if (failed === 0) {
+                setBulkDeleteOpen(false);
+                setBulkDeleteRows([]);
+            }
+        } finally {
+            setBulkDeleting(false);
+        }
+    };
+
     const persistIncludeInSynthetic = async (
         row: OperationRow,
         included: boolean,
@@ -4266,6 +4410,8 @@ export default function Page() {
             cashflows,
             operationDeletingId,
             handleOperationDeleteClick,
+            onToggleBulkDelete: handleToggleOperationSelected,
+            bulkSelectionLocked: bulkDeleting,
             commissionPercentUpdatingBookingId,
             handleSyntheticCommissionPercentChange,
             pendingDraftSavingId,
@@ -4312,6 +4458,8 @@ export default function Page() {
             cashflows,
             operationDeletingId,
             handleOperationDeleteClick,
+            handleToggleOperationSelected,
+            bulkDeleting,
             commissionPercentUpdatingBookingId,
             handleSyntheticCommissionPercentChange,
             pendingDraftSavingId,
@@ -4862,7 +5010,50 @@ export default function Page() {
                                                             minWidth: OP_TABLE_ACTIONS_COL_WIDTH_PX,
                                                             px: 0.25,
                                                         }}
-                                                    />
+                                                    >
+                                                        {selectedOperationCount > 0 ? (
+                                                            <Tooltip
+                                                                title={t('accountancy.deleteSelectedButton').replace(
+                                                                    '{{count}}',
+                                                                    String(selectedOperationCount),
+                                                                )}
+                                                            >
+                                                                <span>
+                                                                    <IconButton
+                                                                        size="small"
+                                                                        color="error"
+                                                                        onClick={handleBulkDeleteOpen}
+                                                                        disabled={bulkDeleting}
+                                                                        aria-label={t('accountancy.deleteSelectedTitle')}
+                                                                    >
+                                                                        <DeleteIcon fontSize="small" />
+                                                                    </IconButton>
+                                                                </span>
+                                                            </Tooltip>
+                                                        ) : null}
+                                                    </TableCell>
+                                                    <TableCell
+                                                        align="center"
+                                                        sx={{
+                                                            width: OP_TABLE_BULK_SELECT_COL_WIDTH_PX,
+                                                            minWidth: OP_TABLE_BULK_SELECT_COL_WIDTH_PX,
+                                                            px: 0.25,
+                                                        }}
+                                                    >
+                                                        <Checkbox
+                                                            size="small"
+                                                            checked={allSelectableOperationsSelected}
+                                                            indeterminate={someSelectableOperationsSelected}
+                                                            disabled={
+                                                                selectableOperationRows.length === 0 || bulkDeleting
+                                                            }
+                                                            onChange={handleToggleSelectAllOperations}
+                                                            sx={{ p: 0.25 }}
+                                                            inputProps={{
+                                                                'aria-label': t('common.selectAll'),
+                                                            }}
+                                                        />
+                                                    </TableCell>
                                                 </TableRow>
                                             </TableHead>
                                             <TableBody>
@@ -5105,6 +5296,7 @@ export default function Page() {
                                                                     shouldShowCommissionPercentSelect={(r) =>
                                                                         operationRowShowsCommissionPercentSelect(group.key, r)
                                                                     }
+                                                                    selectedForBulkDelete={selectedOperationIds.has(row.id)}
                                                                     {...sharedOperationRowProps}
                                                                 />
                                                             ))}
@@ -5117,6 +5309,7 @@ export default function Page() {
                                                         row={row}
                                                         periodLocked={isSelectedMonthClosed}
                                                         shouldShowCommissionPercentSelect={() => false}
+                                                        selectedForBulkDelete={selectedOperationIds.has(row.id)}
                                                         {...sharedOperationRowProps}
                                                     />
                                                 ))}
@@ -5124,7 +5317,7 @@ export default function Page() {
                                         </Table>
                                         </TableContainer>
                                     )}
-                                    <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                                    <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
                                         <Tooltip
                                             title={
                                                 isSelectedMonthClosed
@@ -5167,6 +5360,22 @@ export default function Page() {
                                                 </Button>
                                             </span>
                                         </Tooltip>
+                                        {selectedOperationCount > 0 ? (
+                                            <Button
+                                                variant="contained"
+                                                color="error"
+                                                size="small"
+                                                startIcon={<DeleteIcon />}
+                                                onClick={handleBulkDeleteOpen}
+                                                disabled={bulkDeleting}
+                                                sx={{ ml: 'auto' }}
+                                            >
+                                                {t('accountancy.deleteSelectedButton').replace(
+                                                    '{{count}}',
+                                                    String(selectedOperationCount),
+                                                )}
+                                            </Button>
+                                        ) : null}
                                     </Stack>
                                 </>
                             )}
@@ -5238,6 +5447,31 @@ export default function Page() {
                 }
                 onConfirmAll={handleConfirmAllGroupTransactions}
             />
+
+            <Dialog open={bulkDeleteOpen} onClose={handleBulkDeleteCancel}>
+                <DialogTitle>{t('accountancy.deleteSelectedTitle')}</DialogTitle>
+                <DialogContent>
+                    <DialogContentText>
+                        {t('accountancy.deleteSelectedMessage').replace(
+                            '{{count}}',
+                            String(bulkDeleteRows.length),
+                        )}
+                    </DialogContentText>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={handleBulkDeleteCancel} disabled={bulkDeleting}>
+                        {t('common.cancel')}
+                    </Button>
+                    <Button
+                        onClick={() => void handleBulkDeleteConfirm()}
+                        color="error"
+                        variant="contained"
+                        disabled={bulkDeleting || bulkDeleteRows.length === 0}
+                    >
+                        {bulkDeleting ? <CircularProgress size={16} color="inherit" /> : t('common.delete')}
+                    </Button>
+                </DialogActions>
+            </Dialog>
 
             <Dialog open={deleteDialogOpen} onClose={handleOperationDeleteCancel}>
                 <DialogTitle>

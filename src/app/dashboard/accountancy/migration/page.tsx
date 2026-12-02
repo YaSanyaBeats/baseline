@@ -199,6 +199,22 @@ export default function Page() {
             </Box>
 
             <Typography variant="h4" sx={{ mb: 2 }}>
+                Удаление автотранзакций с декабря 2026
+            </Typography>
+            <Alert severity="warning" sx={{ mb: 2 }}>
+                Удаляет автотранзакции с месяцем отчёта декабрь 2026 и позже, если они остались
+                черновиками и их не редактировали. Подтверждённые и изменённые вручную записи не
+                затрагиваются.
+            </Alert>
+            <Box sx={{ mb: 4 }}>
+                <Link href="/dashboard/accountancy/migration/delete-auto-drafts">
+                    <Button variant="contained" color="error" startIcon={<DeleteForeverIcon />}>
+                        Открыть удаление автотранзакций
+                    </Button>
+                </Link>
+            </Box>
+
+            <Typography variant="h4" sx={{ mb: 2 }}>
                 Комнаты автоучёта за ноябрь 2026
             </Typography>
             <Alert severity="info" sx={{ mb: 2 }}>

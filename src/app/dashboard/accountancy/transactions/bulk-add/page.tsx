@@ -118,7 +118,7 @@ import { MIN_LEDGER_REPORT_MONTH } from '@/lib/accountancyClosedMonth';
 import { buildMonthOptions } from '@/lib/monthOptions';
 import { isHolyCowExpenseShareIncomeCategoryId } from '@/lib/accountancyCategoryIds';
 import { isHolyCowExpenseShareIncomeCategory } from '@/lib/holyCowExpenseShareCalculation';
-import { getDefaultManagementCommissionPercent } from '@/lib/commissionCalculation';
+import { getDefaultManagementCommissionPercent, getNightsCount } from '@/lib/commissionCalculation';
 import { roundAccountancyAmount } from '@/lib/accountancyOverviewSyntheticFill';
 
 function newRowKey(): string {
@@ -238,6 +238,7 @@ function createDefaultBulkSub(
 function bulkRoomCommissionPercent(
     row: BulkRow,
     objectsList: { id: number; roomTypes?: { id: number; name?: string; commissionSchemeId?: 1 | 2 | 3 | 4 }[] }[],
+    nightsByBookingId: Record<number, number>,
 ): number {
     if (!row.selectedRoom.length || !row.selectedRoom[0].rooms.length) return 30;
     const objectId = row.selectedRoom[0].id;
@@ -247,7 +248,9 @@ function bulkRoomCommissionPercent(
         ?.roomTypes?.find((item) => stableBulkRoomLabel(item) === roomLabel);
     const scheme = room?.commissionSchemeId;
     if (scheme !== 1 && scheme !== 2 && scheme !== 3 && scheme !== 4) return 30;
-    return getDefaultManagementCommissionPercent(scheme, 1);
+    const storedNights = row.bookingId != null ? nightsByBookingId[row.bookingId] : undefined;
+    const nights = storedNights != null && storedNights > 0 ? storedNights : 1;
+    return getDefaultManagementCommissionPercent(scheme, nights);
 }
 
 function holyCowIncomeCategoryName(incomeCategories: AccountancyCategory[]): string {
@@ -350,6 +353,8 @@ export default function BulkAddTransactionsPage() {
         { rowKey: string; subKey?: string } | null
     >(null);
     const [bookingLabels, setBookingLabels] = useState<Record<number, string>>({});
+    /** Ночи брони (arrival→departure), чтобы процент делимости брался из схемы комнаты. */
+    const bookingNightsRef = useRef<Record<number, number>>({});
     const [loading, setLoading] = useState(false);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [hcShareRecalc, setHcShareRecalc] = useState<{
@@ -481,7 +486,7 @@ export default function BulkAddTransactionsPage() {
                 if (sub.holyCowShareAuto) continue;
                 other += roundAccountancyAmount(Math.abs((sub.quantity || 1) * getEffectiveCostSub(sub)));
             }
-            const percent = bulkRoomCommissionPercent(row, objects);
+            const percent = bulkRoomCommissionPercent(row, objects, bookingNightsRef.current);
             const base = Math.max(0, parentTotal - other);
             return roundAccountancyAmount(base * (percent / 100));
         },
@@ -570,9 +575,38 @@ export default function BulkAddTransactionsPage() {
     }, [applyHolyCowShare]);
 
     const updateRow = (rowKey: string, patch: Partial<BulkRow>) => {
-        setRows((prev) =>
-            prev.map((r) => (r.key === rowKey ? applyHolyCowShare({ ...r, ...patch }) : r)),
-        );
+        const shareRecalc: { rowKey: string; current: number; next: number; percent: number }[] = [];
+        const apply = () =>
+            setRows((prev) =>
+                prev.map((r) => {
+                    if (r.key !== rowKey) return r;
+                    const next = applyHolyCowShare({ ...r, ...patch });
+                    if ('bookingId' in patch) {
+                        const auto = r.subItems.find((sub) => sub.holyCowShareAuto);
+                        const nights = bookingNightsRef.current;
+                        const oldPercent = bulkRoomCommissionPercent(r, objects, nights);
+                        const newPercent = bulkRoomCommissionPercent(next, objects, nights);
+                        if (
+                            auto?.holyCowShareManual &&
+                            r.includeInSynthetic &&
+                            transactionType === 'expense' &&
+                            oldPercent !== newPercent &&
+                            roundAccountancyAmount(auto.amount ?? 0) !== holyCowLineAmount(next)
+                        ) {
+                            shareRecalc.push({
+                                rowKey,
+                                current: auto.amount ?? 0,
+                                next: holyCowLineAmount(next),
+                                percent: newPercent,
+                            });
+                        }
+                    }
+                    return next;
+                }),
+            );
+        if ('bookingId' in patch) flushSync(apply);
+        else apply();
+        if (shareRecalc[0]) setHcShareRecalc(shareRecalc[0]);
         setErrors((prev) => {
             const next = { ...prev };
             const idx = rows.findIndex((r) => r.key === rowKey);
@@ -674,9 +708,9 @@ export default function BulkAddTransactionsPage() {
                               : sub.amount,
                     };
                 });
-                const oldPercent = bulkRoomCommissionPercent(r, objects);
+                const oldPercent = bulkRoomCommissionPercent(r, objects, bookingNightsRef.current);
                 const synced = applyHolyCowShare(next);
-                const newPercent = bulkRoomCommissionPercent(synced, objects);
+                const newPercent = bulkRoomCommissionPercent(synced, objects, bookingNightsRef.current);
                 const auto = r.subItems.find((sub) => sub.holyCowShareAuto);
                 if (
                     auto?.holyCowShareManual &&
@@ -1261,6 +1295,11 @@ export default function BulkAddTransactionsPage() {
     const handleBookingSelect = (booking: Booking) => {
         if (!bookingModalTarget) return;
         const { rowKey, subKey } = bookingModalTarget;
+        const nights = getNightsCount(booking.arrival, booking.departure);
+        bookingNightsRef.current = {
+            ...bookingNightsRef.current,
+            [booking.id]: nights > 0 ? nights : 1,
+        };
         if (subKey) updateSubRow(rowKey, subKey, { bookingId: booking.id });
         else updateRow(rowKey, { bookingId: booking.id });
         setBookingLabels((prev) => ({

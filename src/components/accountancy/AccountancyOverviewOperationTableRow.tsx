@@ -155,6 +155,10 @@ export type AccountancyOverviewOperationTableRowProps = {
     cashflows: { _id: string; name: string }[];
     operationDeletingId: string | null;
     handleOperationDeleteClick: (row: AccountancyOverviewOperationRowModel) => void;
+    /** Строка отмечена для массового удаления */
+    selectedForBulkDelete?: boolean;
+    onToggleBulkDelete?: (row: AccountancyOverviewOperationRowModel) => void;
+    bulkSelectionLocked?: boolean;
     commissionPercentUpdatingBookingId: number | null;
     handleSyntheticCommissionPercentChange: (
         row: AccountancyOverviewOperationRowModel,
@@ -1133,6 +1137,20 @@ function AccountancyOverviewOperationTableRowInner(p: AccountancyOverviewOperati
                 )}
                 </Stack>
                 )}
+            </TableCell>
+            <TableCell align="center" sx={{ px: 0.25, width: 40 }}>
+                {!ro && !pending && row.entityId ? (
+                    <Checkbox
+                        size="small"
+                        checked={Boolean(p.selectedForBulkDelete)}
+                        disabled={Boolean(p.bulkSelectionLocked) || p.operationDeletingId === row.id}
+                        onChange={() => p.onToggleBulkDelete?.(row)}
+                        sx={{ p: 0.25 }}
+                        inputProps={{
+                            'aria-label': t('common.select'),
+                        }}
+                    />
+                ) : null}
             </TableCell>
         </TableRow>
     );
