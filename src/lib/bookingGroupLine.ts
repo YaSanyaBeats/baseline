@@ -106,41 +106,50 @@ export function formatBookingGroupLocationTooltip(line: BookingGroupLineModel): 
     return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-/** Объект и комната брони по справочнику объектов (propertyId / unitId). */
+/**
+ * Объект и комната брони по справочнику объектов.
+ * Нельзя брать `unitId ?? roomId`: roomId — тип номера, unitId — юнит.
+ * См. `resolveAccountancyBookingRoomLabel` / `.cursor/rules/accountancy-booking-rooms.mdc`.
+ */
 export function resolveBookingLocationFromObjects(
     booking: Booking,
     objects: Obj[],
 ): BookingGroupLocationContext {
-    const unitId = normalizeUnitOrRoomId(booking.unitId ?? booking.roomId ?? booking.roomID);
+    const unitId = normalizeUnitOrRoomId(booking.unitId);
     const propertyId = normalizeUnitOrRoomId(booking.propertyId);
+    const listedRoomId =
+        normalizeUnitOrRoomId(booking.roomId) ?? normalizeUnitOrRoomId(booking.roomID);
 
     const candidates =
         propertyId != null
             ? objects.filter((o) => (o.propertyId ?? o.id) === propertyId || o.id === propertyId)
             : objects;
-    const searchIn = candidates.length > 0 ? candidates : objects;
+    let searchIn = candidates.length > 0 ? candidates : objects;
+
+    if (listedRoomId != null) {
+        const byRoomType = searchIn.filter((o) => normalizeUnitOrRoomId(o.id) === listedRoomId);
+        if (byRoomType.length > 0) searchIn = byRoomType;
+    }
 
     if (unitId != null) {
-        for (const obj of searchIn) {
-            const room = obj.roomTypes?.find((r) => r.id === unitId);
-            if (room) {
-                const objectName = String(obj.name ?? '').trim();
-                return {
-                    ...(objectName ? { objectName } : {}),
-                    roomName: stableAccountancyRoomLabel(room),
-                };
+        const matches: BookingGroupLocationContext[] = [];
+        const pushMatch = (obj: Obj) => {
+            const room = obj.roomTypes?.find((r) => normalizeUnitOrRoomId(r.id) === unitId);
+            if (!room) return;
+            const objectName = String(obj.name ?? '').trim();
+            matches.push({
+                ...(objectName ? { objectName } : {}),
+                roomName: stableAccountancyRoomLabel(room),
+            });
+        };
+        for (const obj of searchIn) pushMatch(obj);
+        if (matches.length === 1) return matches[0]!;
+        if (matches.length === 0) {
+            for (const obj of objects) {
+                if (searchIn.includes(obj)) continue;
+                pushMatch(obj);
             }
-        }
-        for (const obj of objects) {
-            if (searchIn.includes(obj)) continue;
-            const room = obj.roomTypes?.find((r) => r.id === unitId);
-            if (room) {
-                const objectName = String(obj.name ?? '').trim();
-                return {
-                    ...(objectName ? { objectName } : {}),
-                    roomName: stableAccountancyRoomLabel(room),
-                };
-            }
+            if (matches.length === 1) return matches[0]!;
         }
     }
 

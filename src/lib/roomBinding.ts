@@ -1,4 +1,8 @@
-/** Стабильная привязка к комнате по имени юнита (а не по unit id из Beds24). */
+/**
+ * Стабильная привязка к комнате по имени юнита (а не по unit id из Beds24).
+ * Для клиентской модели сводки (`Object.roomTypes` = юниты) см. также
+ * `resolveAccountancyBookingRoomLabel` и `.cursor/rules/accountancy-booking-rooms.mdc`.
+ */
 
 export const PREFIX_ROOM = 'room:';
 

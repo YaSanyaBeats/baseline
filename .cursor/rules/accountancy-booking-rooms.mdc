@@ -1,0 +1,45 @@
+---
+description: Привязка броней Beds24 к комнатам в бухгалтерии — не путать unitId и roomId
+globs: src/app/dashboard/accountancy/**/*.{ts,tsx},src/lib/accountancyObjectGroups.ts,src/lib/roomBinding.ts,src/lib/bookingGroupLine.ts,src/lib/server/bookingsQuery.ts,src/lib/ownerObjectsFilter.ts
+alwaysApply: false
+---
+
+# Booking → Room binding (accountancy)
+
+## Schema (`bookings` Mongo / Beds24)
+
+| Field | Meaning | Client `Object` mapping |
+|-------|---------|-------------------------|
+| `propertyId` | Property | `Object.propertyId` |
+| `roomId` / `roomID` | Room **type** | Expanded row: `Object.id` |
+| `unitId` | Unit inside that type | `Object.roomTypes[].id` |
+
+`Object.roomTypes` in the UI are **units**, not Beds24 room types (`getObjects` flattens `roomTypes[].units`).
+
+## Critical rule
+
+`unitId` is unique **only inside a room type** (often `1` for every type).  
+**Never** match a booking to a selected room with only `booking.unitId === room.id` across a merged object group.
+
+Wrong:
+
+```ts
+list.filter((b) => b.unitId === selectedRoom.id)
+```
+
+Right:
+
+```ts
+bookingMatchesAccountancyRoomFilter(booking, groupMembers, selectedRoomId)
+// or resolveAccountancyBookingRoomLabel(booking, groupMembers) === selectedRoomId
+```
+
+## Canonical helpers
+
+- Client overview / filters: `resolveAccountancyBookingRoomLabel`, `bookingMatchesAccountancyRoomFilter` in `accountancyObjectGroups.ts`
+- Raw Beds24 docs / auto-accounting: `resolveBookingAccountingPlacement`, `resolveBookingRoomExactly` in `roomBinding.ts`
+- DB search by room: `bookingRoomFilterClauses` in `bookingsQuery.ts` — pass **both** `roomId` (unit) and `roomTypeId` when known
+
+## Transactions
+
+Ledger rows store `roomName` (unit label). Prefer `expense.roomName` / `income.roomName`; fall back to booking placement only when needed.

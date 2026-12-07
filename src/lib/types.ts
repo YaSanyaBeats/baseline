@@ -48,8 +48,9 @@ export interface Booking {
     /** Может отсутствовать в ответе Beds24/API для части броней. */
     invoiceItems?: InvoiceItem[],
     propertyId?: number,
+    /** Юнит внутри room type (`Object.roomTypes[].id`). Не уникален между типами — часто 1. */
     unitId?: number,
-    /** Beds24: id комнаты/листинга; в Mongo может быть вместо или вместе с unitId */
+    /** Beds24 room type id. У развёрнутых объектов = `Object.id`. Не путать с unitId. */
     roomId?: number,
     roomID?: number,
     /** Канал OTA / источник (Beds24). */

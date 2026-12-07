@@ -199,6 +199,20 @@ export default function Page() {
             </Box>
 
             <Typography variant="h4" sx={{ mb: 2 }}>
+                Автотранзакции по диапазону месяцев
+            </Typography>
+            <Alert severity="info" sx={{ mb: 2 }}>
+                Выберите месяцы «от» и «до»: автоучёт для всех броней, пересекающих период, создаёт
+                проводки только с месяцем отчёта внутри этого диапазона (частичное пересечение с
+                соседним месяцем его не создаёт).
+            </Alert>
+            <Box sx={{ mb: 4 }}>
+                <Link href="/dashboard/accountancy/migration/auto-transactions-range">
+                    <Button variant="contained">Открыть запуск по диапазону</Button>
+                </Link>
+            </Box>
+
+            <Typography variant="h4" sx={{ mb: 2 }}>
                 Удаление автотранзакций с декабря 2026
             </Typography>
             <Alert severity="warning" sx={{ mb: 2 }}>

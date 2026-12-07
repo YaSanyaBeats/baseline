@@ -108,8 +108,10 @@ import { normalizeMongoIdString } from "@/lib/mongoId";
 import { buildAccountancyRoomHighlightMap } from "@/lib/accountancyObjectRoomRowHighlight";
 import {
     bookingBelongsToAccountancyObjectGroup,
+    bookingMatchesAccountancyRoomFilter,
     mergeRoomsForAccountancyObjectGroup,
     recordObjectMatchesAccountancySelection,
+    resolveAccountancyBookingRoomLabel,
     stableAccountancyRoomLabel,
     getAccountancyObjectGroupMembers,
 } from "@/lib/accountancyObjectGroups";
@@ -1044,27 +1046,21 @@ export default function Page() {
     /** Брони месяца только для выбранного в сводке объекта (и комнаты), для списка операций */
     const monthBookingsForReportMonth = useMemo(() => {
         if (selectedObjectId === 'all' || !selectedObject) return [];
-        let list = allMonthBookingsInPeriod.filter((booking) =>
-            bookingBelongsToAccountancyObjectGroup(booking, selectedObjectGroupMembers),
+        return allMonthBookingsInPeriod.filter(
+            (booking) =>
+                bookingBelongsToAccountancyObjectGroup(booking, selectedObjectGroupMembers) &&
+                bookingMatchesAccountancyRoomFilter(
+                    booking,
+                    selectedObjectGroupMembers,
+                    selectedRoomId,
+                ),
         );
-        if (selectedRoomId !== 'all') {
-            const roomRow = roomsForSelectedObject.find(
-                (r) => stableAccountancyRoomLabel(r) === selectedRoomId,
-            );
-            if (roomRow) {
-                list = list.filter((b) => normalizeUnitOrRoomId(b.unitId) === roomRow.id);
-            } else {
-                list = [];
-            }
-        }
-        return list;
     }, [
         allMonthBookingsInPeriod,
         selectedObjectId,
         selectedObject,
         selectedObjectGroupMembers,
         selectedRoomId,
-        roomsForSelectedObject,
     ]);
 
     const selectedObjectRoomStatsRows = useMemo(() => {
@@ -1097,14 +1093,11 @@ export default function Page() {
             if (bid != null) {
                 const booking = bookingsById.get(bid);
                 if (booking && bookingBelongsToObject(booking)) {
-                    const uid = normalizeUnitOrRoomId(booking.unitId);
-                    if (uid != null) {
-                        const matchRoom = roomsForSelectedObject.find((r) => r.id === uid);
-                        if (matchRoom) {
-                            const un = stableAccountancyRoomLabel(matchRoom);
-                            if (nameSet.has(un)) return un;
-                        }
-                    }
+                    const un = resolveAccountancyBookingRoomLabel(
+                        booking,
+                        selectedObjectGroupMembers,
+                    );
+                    if (un && nameSet.has(un)) return un;
                 }
             }
 
@@ -1342,14 +1335,11 @@ export default function Page() {
             if (bid != null) {
                 const booking = bookingsById.get(bid);
                 if (booking && bookingBelongsToObject(booking)) {
-                    const uid = normalizeUnitOrRoomId(booking.unitId);
-                    if (uid != null) {
-                        const matchRoomRow = roomsForSelectedObject.find((r) => r.id === uid);
-                        if (matchRoomRow) {
-                            const un = stableAccountancyRoomLabel(matchRoomRow);
-                            if (nameSet.has(un)) return un;
-                        }
-                    }
+                    const un = resolveAccountancyBookingRoomLabel(
+                        booking,
+                        selectedObjectGroupMembers,
+                    );
+                    if (un && nameSet.has(un)) return un;
                 }
             }
 
@@ -1622,6 +1612,14 @@ export default function Page() {
             sortRowsByAccountancyCategoryOrder(gRows, BOOKING_GROUP_CATEGORY_ORDER);
         }
 
+        /** Брони выбранного месяца без проводок в текущем фильтре — отдельная пустая группа. */
+        for (const booking of monthBookingsForReportMonth) {
+            const id = normalizeUnitOrRoomId(booking.id);
+            if (id == null) continue;
+            const key = `b-${id}`;
+            if (!map.has(key)) map.set(key, []);
+        }
+
         const bookingGroupSortTime = (key: string, gRows: OperationRow[]): number => {
             if (gRows.length) {
                 return Math.max(...gRows.map((r) => new Date(r.date).getTime()));
@@ -1635,34 +1633,37 @@ export default function Page() {
             return 0;
         };
         const bookingEntries = [...map.entries()]
-            .filter(([, gRows]) => gRows.some((r) => !r.readOnlySynthetic))
+            .filter(([, gRows]) => gRows.length === 0 || gRows.some((r) => !r.readOnlySynthetic))
             .sort((a, b) => bookingGroupSortTime(b[0], b[1]) - bookingGroupSortTime(a[0], a[1]));
-        const resolveBookingUnitRoomName = (unitId: unknown): string | null => {
-            const uid = normalizeUnitOrRoomId(unitId);
-            if (uid == null) return null;
-            const roomRow = roomsForSelectedObject.find((r) => r.id === uid);
-            return roomRow ? stableAccountancyRoomLabel(roomRow) : `Unit ${uid}`;
-        };
-
         const bookingRoomMismatchForKey = (bookingKey: string): boolean => {
             if (selectedRoomId === 'all' || !bookingKey.startsWith('b-') || !selectedObject) return false;
             const bid = Number(bookingKey.slice(2));
             const b = bookingsMergedForLabels.find((x) => normalizeUnitOrRoomId(x.id) === bid);
             if (!b) return false;
-            const roomRow = roomsForSelectedObject.find(
-                (r) => stableAccountancyRoomLabel(r) === selectedRoomId,
+            const bookingRoomLabel = resolveAccountancyBookingRoomLabel(
+                b,
+                selectedObjectGroupMembers,
             );
-            if (!roomRow) return false;
-            return normalizeUnitOrRoomId(b.unitId) !== roomRow.id;
+            if (bookingRoomLabel == null) return true;
+            return bookingRoomLabel !== selectedRoomId;
         };
 
         const bookingGroups: OperationListGroup[] = bookingEntries.map(([key, rows]) => {
             const bid = Number(key.slice(2));
             const b = bookingsMergedForLabels.find((x) => normalizeUnitOrRoomId(x.id) === bid);
             const { label, bookingGroupLine } = buildBookingGroupLine(bid, bookingsMergedForLabels, objects);
+            const bookingUnitRoomName =
+                b != null
+                    ? resolveAccountancyBookingRoomLabel(b, selectedObjectGroupMembers)
+                    : null;
 
             let finalRows = rows;
-            if (selectedObject && commissionCalculationMonthKey && bookingAutoCommissionByBookingId.has(bid)) {
+            if (
+                rows.length > 0 &&
+                selectedObject &&
+                commissionCalculationMonthKey &&
+                bookingAutoCommissionByBookingId.has(bid)
+            ) {
                 const commissionDetail = bookingAutoCommissionByBookingId.get(bid)!;
                 const [cy, cm] = commissionCalculationMonthKey.split('-').map(Number);
                 const lastDay = new Date(cy, cm, 0);
@@ -1693,7 +1694,7 @@ export default function Page() {
                 ...(bookingGroupLine != null ? { bookingGroupLine } : {}),
                 rows: finalRows,
                 bookingRoomMismatch: bookingRoomMismatchForKey(key),
-                bookingUnitRoomName: b != null ? resolveBookingUnitRoomName(b.unitId) : null,
+                bookingUnitRoomName,
             };
         });
 
@@ -1908,11 +1909,13 @@ export default function Page() {
         return [...bookingGroups, ...noBookingGroups];
     }, [
         filteredOperations,
+        monthBookingsForReportMonth,
         bookingsMergedForLabels,
         selectedRoomId,
         t,
         roomsForSelectedObject,
         selectedObject,
+        selectedObjectGroupMembers,
         selectedRoomRow,
         commissionCalculationMonthKey,
         bookingAutoCommissionByBookingId,

@@ -159,10 +159,42 @@ function buildAutoBookingLinkFields(
     return { bookingId, autoCreated };
 }
 
+export type RunRulesForBookingsOptions = {
+    /** Только правила с привязкой к брони (без групп «Общие» / no-booking). */
+    bookingLinkedOnly?: boolean;
+    /**
+     * Создавать проводки только с этими reportMonth (YYYY-MM).
+     * Пример: бронь Nov–Dec при фильтре Dec → per_month за ноябрь не создаётся.
+     */
+    allowedReportMonths?: Iterable<string>;
+    /** По умолчанию true. Для частичного бэкфилла по месяцам ставить false. */
+    markProcessed?: boolean;
+};
+
+function buildAllowedReportMonthSet(
+    allowed: Iterable<string> | undefined,
+): Set<string> | null {
+    if (allowed == null) return null;
+    const set = new Set<string>();
+    for (const raw of allowed) {
+        const m = String(raw ?? '').trim();
+        if (/^\d{4}-\d{2}$/.test(m)) set.add(m);
+    }
+    return set.size > 0 ? set : null;
+}
+
+function isReportMonthAllowed(
+    reportMonth: string,
+    allowed: Set<string> | null,
+): boolean {
+    if (allowed == null) return true;
+    return allowed.has(reportMonth);
+}
+
 export async function runRulesForBookings(
     bookingIds: number[],
     accountantId: string | null,
-    options?: { bookingLinkedOnly?: boolean },
+    options?: RunRulesForBookingsOptions,
 ): Promise<{ expensesCreated: number; incomesCreated: number; errors: string[]; rulesSkipped: number }> {
     const db = await getDB();
     const rulesCollection = db.collection<AutoAccountingRule & { _id?: ObjectId }>('autoAccountingRules');
@@ -192,6 +224,8 @@ export async function runRulesForBookings(
     }
 
     const bookingLinkedOnly = options?.bookingLinkedOnly === true;
+    const allowedReportMonths = buildAllowedReportMonthSet(options?.allowedReportMonths);
+    const shouldMarkProcessed = options?.markProcessed !== false;
 
     if (!effectiveAccountantId) {
         return {
@@ -499,6 +533,9 @@ export async function runRulesForBookings(
             if (rule.ruleType === 'expense') {
                 if (rule.period === 'per_booking') {
                     const reportMonthBooking = `${departure.getFullYear()}-${String(departure.getMonth() + 1).padStart(2, '0')}`;
+                    if (!isReportMonthAllowed(reportMonthBooking, allowedReportMonths)) {
+                        continue;
+                    }
                     if (
                         isLedgerMonthBeforeMinimum(reportMonthBooking) ||
                         isLedgerPeriodClosed(closedPeriodsCache, reportMonthBooking, accountingObjectId, bookingUnitName)
@@ -548,6 +585,9 @@ export async function runRulesForBookings(
                     for (const { year, month } of months) {
                         const date = new Date(year, month - 1, 1);
                         const reportMonth = `${year}-${String(month).padStart(2, '0')}`;
+                        if (!isReportMonthAllowed(reportMonth, allowedReportMonths)) {
+                            continue;
+                        }
                         if (
                             isLedgerMonthBeforeMinimum(reportMonth) ||
                             isLedgerPeriodClosed(closedPeriodsCache, reportMonth, accountingObjectId, bookingUnitName)
@@ -597,6 +637,9 @@ export async function runRulesForBookings(
             } else {
                 if (rule.period === 'per_booking') {
                     const reportMonthBookingInc = `${departure.getFullYear()}-${String(departure.getMonth() + 1).padStart(2, '0')}`;
+                    if (!isReportMonthAllowed(reportMonthBookingInc, allowedReportMonths)) {
+                        continue;
+                    }
                     if (
                         isLedgerMonthBeforeMinimum(reportMonthBookingInc) ||
                         isLedgerPeriodClosed(closedPeriodsCache, reportMonthBookingInc, accountingObjectId, bookingUnitName)
@@ -646,6 +689,9 @@ export async function runRulesForBookings(
                     for (const { year, month } of months) {
                         const date = new Date(year, month - 1, 1);
                         const reportMonth = `${year}-${String(month).padStart(2, '0')}`;
+                        if (!isReportMonthAllowed(reportMonth, allowedReportMonths)) {
+                            continue;
+                        }
                         if (
                             isLedgerMonthBeforeMinimum(reportMonth) ||
                             isLedgerPeriodClosed(closedPeriodsCache, reportMonth, accountingObjectId, bookingUnitName)
@@ -696,8 +742,9 @@ export async function runRulesForBookings(
         }
     }
 
-    // Сохраняем в БД: все переданные брони отмечены как обработанные
-    await markBookingsAsProcessed(bookingIds);
+    if (shouldMarkProcessed) {
+        await markBookingsAsProcessed(bookingIds);
+    }
 
     return { expensesCreated, incomesCreated, errors, rulesSkipped };
 }

@@ -124,3 +124,80 @@ export function bookingBelongsToAccountancyObjectGroup(
     if (bp === undefined || bp === null) return true;
     return groupMembers.some((m) => bp === m.propertyId || bp === m.id);
 }
+
+/**
+ * Стабильная метка комнаты брони в модели сводки (`Object.roomTypes` = юниты).
+ *
+ * Beds24 / Mongo `bookings`:
+ * - `propertyId` — property
+ * - `roomId` / `roomID` — тип номера; у развёрнутых объектов это `Object.id`
+ * - `unitId` — юнит внутри типа; это `Object.roomTypes[].id`
+ *
+ * `unitId` уникален только внутри room type (часто у всех типов это 1).
+ * Нельзя относить бронь к комнате только по `unitId` среди объединённых комнат группы.
+ * Канон для сырых Beds24-документов: `resolveBookingAccountingPlacement` / `resolveBookingRoomExactly`
+ * в `roomBinding.ts`.
+ */
+export function resolveAccountancyBookingRoomLabel(
+    booking: Booking,
+    groupMembers: Obj[],
+): string | null {
+    const unitId = normalizeUnitOrRoomId(booking.unitId);
+    if (unitId == null) return null;
+
+    const propertyId = normalizeUnitOrRoomId(booking.propertyId);
+    const listedRoomId =
+        normalizeUnitOrRoomId(booking.roomId) ?? normalizeUnitOrRoomId(booking.roomID);
+
+    const membersForProperty =
+        propertyId != null
+            ? groupMembers.filter(
+                  (m) =>
+                      normalizeUnitOrRoomId(m.propertyId) === propertyId ||
+                      normalizeUnitOrRoomId(m.id) === propertyId,
+              )
+            : groupMembers;
+    if (membersForProperty.length === 0) return null;
+
+    let scopedMembers = membersForProperty;
+    if (listedRoomId != null) {
+        const byRoomType = membersForProperty.filter(
+            (m) => normalizeUnitOrRoomId(m.id) === listedRoomId,
+        );
+        if (byRoomType.length > 0) {
+            scopedMembers = byRoomType;
+        }
+    }
+
+    const labels: string[] = [];
+    const seen = new Set<string>();
+    for (const member of scopedMembers) {
+        for (const room of member.roomTypes ?? []) {
+            if (normalizeUnitOrRoomId(room.id) !== unitId) continue;
+            const label = stableAccountancyRoomLabel(room);
+            if (seen.has(label)) continue;
+            seen.add(label);
+            labels.push(label);
+        }
+    }
+
+    if (labels.length === 1) return labels[0]!;
+    return null;
+}
+
+/** Бронь относится к выбранной комнате сводки (по имени юнита, не только по unitId). */
+export function bookingMatchesAccountancyRoomFilter(
+    booking: Booking,
+    groupMembers: Obj[],
+    selectedRoomId: string | 'all',
+): boolean {
+    const label = resolveAccountancyBookingRoomLabel(booking, groupMembers);
+    if (selectedRoomId === 'all') {
+        if (label == null) return false;
+        const allowed = new Set(
+            mergeRoomsForAccountancyObjectGroup(groupMembers).map(stableAccountancyRoomLabel),
+        );
+        return allowed.has(label);
+    }
+    return label === selectedRoomId;
+}
