@@ -132,24 +132,26 @@ export function resolveBookingLocationFromObjects(
     }
 
     if (unitId != null) {
-        const matches: BookingGroupLocationContext[] = [];
-        const pushMatch = (obj: Obj) => {
-            const room = obj.roomTypes?.find((r) => normalizeUnitOrRoomId(r.id) === unitId);
-            if (!room) return;
-            const objectName = String(obj.name ?? '').trim();
-            matches.push({
-                ...(objectName ? { objectName } : {}),
-                roomName: stableAccountancyRoomLabel(room),
-            });
-        };
-        for (const obj of searchIn) pushMatch(obj);
-        if (matches.length === 1) return matches[0]!;
-        if (matches.length === 0) {
-            for (const obj of objects) {
-                if (searchIn.includes(obj)) continue;
-                pushMatch(obj);
+        const collectMatches = (pool: Obj[]): BookingGroupLocationContext[] => {
+            const matches: BookingGroupLocationContext[] = [];
+            for (const obj of pool) {
+                const room = obj.roomTypes?.find((r) => normalizeUnitOrRoomId(r.id) === unitId);
+                if (!room) continue;
+                const objectName = String(obj.name ?? '').trim();
+                matches.push({
+                    ...(objectName ? { objectName } : {}),
+                    roomName: stableAccountancyRoomLabel(room),
+                });
             }
-            if (matches.length === 1) return matches[0]!;
+            return matches;
+        };
+
+        const primary = collectMatches(searchIn);
+        if (primary.length === 1) return primary[0]!;
+
+        if (primary.length === 0) {
+            const fallback = collectMatches(objects.filter((obj) => !searchIn.includes(obj)));
+            if (fallback.length === 1) return fallback[0]!;
         }
     }
 
