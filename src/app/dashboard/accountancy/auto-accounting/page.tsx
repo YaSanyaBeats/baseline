@@ -5,6 +5,7 @@ import {
     Button,
     Chip,
     FormControl,
+    FormControlLabel,
     IconButton,
     InputLabel,
     MenuItem,
@@ -12,6 +13,7 @@ import {
     Paper,
     Select,
     Stack,
+    Switch,
     Table,
     TableBody,
     TableCell,
@@ -104,6 +106,8 @@ export default function AutoAccountingPage() {
         amount: '' as number | '',
         amountSource: 'manual' as AutoAccountingAmountSource,
         period: 'per_booking' as AutoRule['period'],
+        linkToBooking: true,
+        premiumOwnersOnly: false,
         order: 0,
         source: '' as SourceRecipientOptionValue | '',
         recipient: '' as SourceRecipientOptionValue | '',
@@ -212,6 +216,8 @@ export default function AutoAccountingPage() {
             amount,
             amountSource: form.amountSource,
             period: form.period,
+            linkToBooking: form.linkToBooking,
+            premiumOwnersOnly: form.premiumOwnersOnly,
             order: form.order,
             ...(editingId
                 ? { source: form.source.trim(), recipient: form.recipient.trim() }
@@ -321,6 +327,8 @@ export default function AutoAccountingPage() {
             amount: '',
             amountSource: 'manual',
             period: 'per_booking',
+            linkToBooking: true,
+            premiumOwnersOnly: false,
             order: rules.length,
             source: '',
             recipient: '',
@@ -352,6 +360,8 @@ export default function AutoAccountingPage() {
             amount: r.amount ?? '',
             amountSource: r.amountSource ?? 'manual',
             period: r.period,
+            linkToBooking: r.linkToBooking !== false,
+            premiumOwnersOnly: r.premiumOwnersOnly === true,
             order: r.order,
             source: (r.source as SourceRecipientOptionValue | undefined) ?? '',
             recipient: (r.recipient as SourceRecipientOptionValue | undefined) ?? '',
@@ -774,6 +784,33 @@ export default function AutoAccountingPage() {
                                 ))}
                             </Select>
                         </FormControl>
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    checked={form.linkToBooking}
+                                    onChange={(e) =>
+                                        setForm((f) => ({ ...f, linkToBooking: e.target.checked }))
+                                    }
+                                />
+                            }
+                            label={t('accountancy.autoAccounting.linkToBookingLabel')}
+                            sx={{ ml: 0.5, mr: 1 }}
+                        />
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    checked={form.premiumOwnersOnly}
+                                    onChange={(e) =>
+                                        setForm((f) => ({
+                                            ...f,
+                                            premiumOwnersOnly: e.target.checked,
+                                        }))
+                                    }
+                                />
+                            }
+                            label={t('accountancy.autoAccounting.premiumOwnersOnlyLabel')}
+                            sx={{ ml: 0.5, mr: 1 }}
+                        />
                         <TextField
                             label={t('accountancy.autoAccounting.orderLabel')}
                             type="number"
@@ -806,6 +843,8 @@ export default function AutoAccountingPage() {
                                 <TableCell>{t('accountancy.autoAccounting.amountSourceLabel')}</TableCell>
                                 <TableCell align="right">{t('accountancy.autoAccounting.amountLabel')}</TableCell>
                                 <TableCell>{t('accountancy.autoAccounting.periodLabel')}</TableCell>
+                                <TableCell>{t('accountancy.autoAccounting.linkToBookingColumn')}</TableCell>
+                                <TableCell>{t('accountancy.autoAccounting.premiumOwnersOnlyColumn')}</TableCell>
                                 <TableCell align="right">{t('accountancy.autoAccounting.orderLabel')}</TableCell>
                                 <TableCell width={80}></TableCell>
                             </TableRow>
@@ -813,7 +852,7 @@ export default function AutoAccountingPage() {
                         <TableBody>
                             {rules.length === 0 ? (
                                 <TableRow>
-                                    <TableCell colSpan={13} align="center" color="text.secondary">
+                                    <TableCell colSpan={15} align="center" color="text.secondary">
                                         {t('accountancy.autoAccounting.noRules')}
                                     </TableCell>
                                 </TableRow>
@@ -859,6 +898,16 @@ export default function AutoAccountingPage() {
                                         <TableCell>{amountSourceLabel(r.amountSource)}</TableCell>
                                         <TableCell align="right">{(r.amountSource === 'manual' && r.amount != null) ? r.amount : '—'}</TableCell>
                                         <TableCell>{r.period === 'per_booking' ? t('accountancy.autoAccounting.periodPerBooking') : t('accountancy.autoAccounting.periodPerMonth')}</TableCell>
+                                        <TableCell>
+                                            {r.linkToBooking === false
+                                                ? t('accountancy.autoAccounting.linkToBookingNo')
+                                                : t('accountancy.autoAccounting.linkToBookingYes')}
+                                        </TableCell>
+                                        <TableCell>
+                                            {r.premiumOwnersOnly === true
+                                                ? t('accountancy.autoAccounting.linkToBookingYes')
+                                                : t('accountancy.autoAccounting.linkToBookingNo')}
+                                        </TableCell>
                                         <TableCell align="right">{r.order}</TableCell>
                                         <TableCell>
                                             <IconButton size="small" onClick={() => openEdit(r)} aria-label={t('accountancy.autoAccounting.editRule')}>

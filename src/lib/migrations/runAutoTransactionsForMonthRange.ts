@@ -192,7 +192,7 @@ export async function runAutoTransactionsMonthRangeBatch(
     }
 
     const result = await runRulesForBookings(batch, accountantId, {
-        bookingLinkedOnly: true,
+        // Все правила конструктора; noBookingSubgroupId больше не отрезает автопроводки от брони.
         allowedReportMonths: reportMonths,
         markProcessed: false,
     });

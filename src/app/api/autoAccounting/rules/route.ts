@@ -83,6 +83,8 @@ type ParsedRule = {
     amount?: number;
     amountSource?: AutoAccountingAmountSource;
     period: AutoAccountingPeriod;
+    linkToBooking: boolean;
+    premiumOwnersOnly: boolean;
     order: number;
     source?: string;
     recipient?: string;
@@ -108,6 +110,8 @@ function parseRuleBody(body: unknown): ParsedRule | null {
     const amountSource = parseAmountSource(b);
     const quantitySource = parseQuantitySource(b);
     const period = b.period === 'per_booking' || b.period === 'per_month' ? b.period : 'per_booking';
+    const linkToBooking = b.linkToBooking === false ? false : true;
+    const premiumOwnersOnly = b.premiumOwnersOnly === true;
     const order = typeof b.order === 'number' && Number.isInteger(b.order) ? b.order : 0;
 
     const objectMetadataField = typeof b.objectMetadataField === 'string' && VALID_OBJECT_META_FIELDS.includes(b.objectMetadataField as any) ? b.objectMetadataField as 'district' | 'objectType' : undefined;
@@ -118,7 +122,17 @@ function parseRuleBody(body: unknown): ParsedRule | null {
     const name = typeof b.name === 'string' ? b.name.trim() || undefined : undefined;
 
     if (!ruleType || !category) return null;
-    const result: ParsedRule = { ruleType, objectId, category, quantity, amount, period, order };
+    const result: ParsedRule = {
+        ruleType,
+        objectId,
+        category,
+        quantity,
+        amount,
+        period,
+        linkToBooking,
+        premiumOwnersOnly,
+        order,
+    };
     if (categoryId !== undefined) result.categoryId = categoryId;
 
     if ('source' in b) {
@@ -190,6 +204,8 @@ export async function POST(request: NextRequest) {
             ...(parsed.categoryId !== undefined && { categoryId: parsed.categoryId }),
             quantity: parsed.quantity,
             period: parsed.period,
+            linkToBooking: parsed.linkToBooking,
+            premiumOwnersOnly: parsed.premiumOwnersOnly,
             order,
             ...(parsed.name !== undefined && { name: parsed.name }),
             ...(parsed.amount !== undefined && { amount: parsed.amount }),

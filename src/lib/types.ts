@@ -548,6 +548,16 @@ export interface AutoAccountingRule {
     amountSource?: AutoAccountingAmountSource;
     /** per_booking — одна запись на бронь; per_month — по одному на каждый месяц проживания */
     period: AutoAccountingPeriod;
+    /**
+     * Привязывать созданную проводку к брони (`bookingId`).
+     * По умолчанию true (если поле отсутствует в старых правилах).
+     */
+    linkToBooking?: boolean;
+    /**
+     * Создавать только для комнат, закреплённых за владельцами с accountType === 'premium'.
+     * По умолчанию false.
+     */
+    premiumOwnersOnly?: boolean;
     /** Порядок применения правил */
     order: number;
     /** От кого: подставляется в создаваемую транзакцию */

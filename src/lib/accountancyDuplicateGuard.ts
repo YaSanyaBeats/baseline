@@ -210,6 +210,56 @@ async function findAllDuplicatesForRule(
     return findAllDuplicateCategoryObjectRoomMonthRows(db, collectionName, params);
 }
 
+function isAutoCreatedTransactionDoc(doc: Record<string, unknown>): boolean {
+    const autoCreated = doc.autoCreated;
+    return autoCreated != null && typeof autoCreated === 'object';
+}
+
+export type AutoAccountingDuplicateResolution =
+    | { action: 'create' }
+    | { action: 'increment'; existingId: ObjectId }
+    | { action: 'skip' };
+
+/**
+ * Для автоучёта при запрете дублей:
+ * - нет дубля → create;
+ * - есть автосозданная → increment (увеличить quantity);
+ * - есть только ручная → skip (ручную не трогаем и вторую не создаём).
+ */
+export async function resolveAutoAccountingDuplicate(
+    db: Db,
+    collectionName: CollectionName,
+    categoryType: 'expense' | 'income',
+    params: DuplicateLookupParams,
+    preferredRuleId?: string | null,
+): Promise<AutoAccountingDuplicateResolution> {
+    const rule = await getCategoryDuplicateRule(
+        db,
+        params.category,
+        categoryType,
+        params.categoryId,
+    );
+    if (rule === 'off') return { action: 'create' };
+
+    const dups = await findAllDuplicatesForRule(db, collectionName, rule, params);
+    if (!dups.length) return { action: 'create' };
+
+    const autoDups = dups.filter(isAutoCreatedTransactionDoc);
+    if (autoDups.length === 0) return { action: 'skip' };
+
+    const preferred =
+        preferredRuleId != null && preferredRuleId !== ''
+            ? autoDups.find((doc) => {
+                  const ac = doc.autoCreated as { ruleId?: unknown } | undefined;
+                  return ac != null && String(ac.ruleId ?? '') === preferredRuleId;
+              })
+            : undefined;
+    const target = preferred ?? autoDups[0];
+    const existingId = target?._id as ObjectId | undefined;
+    if (!existingId) return { action: 'skip' };
+    return { action: 'increment', existingId };
+}
+
 /** Сумма строки: amount × quantity. */
 export function transactionLineTotal(doc: { amount?: unknown; quantity?: unknown }): number {
     const amount = typeof doc.amount === 'number' ? doc.amount : Number(doc.amount) || 0;

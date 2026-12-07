@@ -35,7 +35,7 @@ function parseQuantitySource(b: Record<string, unknown>): AutoAccountingQuantity
     return undefined;
 }
 
-type PartialRuleUpdate = Partial<Pick<AutoAccountingRule, 'name' | 'ruleType' | 'objectId' | 'roomName' | 'categoryId' | 'category' | 'quantity' | 'amount' | 'amountSource' | 'quantitySource' | 'period' | 'order' | 'objectMetadataField' | 'objectMetadataValue' | 'roomMetadataField' | 'roomMetadataOperator' | 'roomMetadataValue'>>;
+type PartialRuleUpdate = Partial<Pick<AutoAccountingRule, 'name' | 'ruleType' | 'objectId' | 'roomName' | 'categoryId' | 'category' | 'quantity' | 'amount' | 'amountSource' | 'quantitySource' | 'period' | 'linkToBooking' | 'premiumOwnersOnly' | 'order' | 'objectMetadataField' | 'objectMetadataValue' | 'roomMetadataField' | 'roomMetadataOperator' | 'roomMetadataValue'>>;
 
 function parseRuleBody(body: unknown): PartialRuleUpdate | null {
     if (!body || typeof body !== 'object') return null;
@@ -64,6 +64,8 @@ function parseRuleBody(body: unknown): PartialRuleUpdate | null {
     const quantitySource = parseQuantitySource(b);
     if (quantitySource !== undefined) out.quantitySource = quantitySource;
     if (b.period === 'per_booking' || b.period === 'per_month') out.period = b.period;
+    if (typeof b.linkToBooking === 'boolean') out.linkToBooking = b.linkToBooking;
+    if (typeof b.premiumOwnersOnly === 'boolean') out.premiumOwnersOnly = b.premiumOwnersOnly;
     if (typeof b.order === 'number' && Number.isInteger(b.order)) out.order = b.order;
     if (typeof b.objectMetadataField === 'string' && VALID_OBJECT_META_FIELDS.includes(b.objectMetadataField as any)) out.objectMetadataField = b.objectMetadataField as 'district' | 'objectType';
     if (typeof b.objectMetadataValue === 'string') out.objectMetadataValue = b.objectMetadataValue.trim() || undefined;

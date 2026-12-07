@@ -4,16 +4,14 @@
  */
 
 import { getDB } from '@/lib/db/getDB';
-import { ObjectId } from 'mongodb';
+import { ObjectId, type Collection, type Db } from 'mongodb';
 import type {
-    AccountancyCategory,
     AutoAccountingRule,
     AutoAccountingAmountSource,
     AutoAccountingQuantitySource,
     AutoCreatedMeta,
     CashflowRuleCompareOperator,
 } from '@/lib/types';
-import { NO_BOOKING_SUBGROUP_BINDABLE } from '@/lib/noBookingCategorySubgroups';
 import { buildRoomTypeIdToPropertyIdMap } from '@/lib/migrations/migratePropertyObjectIdsToRoomTypeIds';
 import { parseSourceRecipientValue } from '@/lib/sourceRecipientParse';
 import {
@@ -23,7 +21,7 @@ import {
     type RawBedsObjectForRoom,
 } from '@/lib/roomBinding';
 import { parseAutoAccountingDistrictsStored } from '@/lib/autoAccountingDistricts';
-import { hasDuplicateForForbidCategory } from '@/lib/accountancyDuplicateGuard';
+import { resolveAutoAccountingDuplicate } from '@/lib/accountancyDuplicateGuard';
 import { allocateTransactionNumber } from '@/lib/transactionNumber';
 import {
     normalizeTransactionCategoryFields,
@@ -138,29 +136,120 @@ function getReportingMonthsForPerMonthRule(start: Date, end: Date): { year: numb
     return all.slice(1);
 }
 
-function categoryHasNoBookingGroupBinding(cat: AccountancyCategory | null | undefined): boolean {
-    const subgroupId = cat?.noBookingSubgroupId;
-    if (subgroupId == null) return false;
-    return (NO_BOOKING_SUBGROUP_BINDABLE as readonly string[]).includes(subgroupId);
+/** Правило привязывает проводку к брони, если linkToBooking не выключен явно. */
+export function ruleLinksTransactionToBooking(rule: { linkToBooking?: boolean }): boolean {
+    return rule.linkToBooking !== false;
 }
 
+function roomLabelFromUserAssignment(room: string | number): string {
+    if (typeof room === 'string') {
+        const s = room.trim();
+        return s !== '' ? s : String(room);
+    }
+    return `Unit ${room}`;
+}
+
+/**
+ * Ключи комнат премиум-владельцев: `${objectId}:${roomName}` или `${objectId}:*` (все комнаты объекта).
+ * objectId в user.objects — property или roomType id.
+ */
+function buildPremiumOwnerRoomKeySet(
+    premiumOwners: { objects?: { id?: number; rooms?: (string | number)[] }[] }[],
+): Set<string> {
+    const keys = new Set<string>();
+    for (const user of premiumOwners) {
+        for (const uo of user.objects ?? []) {
+            const oid = typeof uo.id === 'number' ? uo.id : Number(uo.id);
+            if (!Number.isFinite(oid)) continue;
+            const rooms = Array.isArray(uo.rooms) ? uo.rooms : [];
+            if (rooms.length === 0) {
+                keys.add(`${oid}:*`);
+                continue;
+            }
+            for (const room of rooms) {
+                keys.add(`${oid}:${roomLabelFromUserAssignment(room)}`);
+            }
+        }
+    }
+    return keys;
+}
+
+function bookingRoomBelongsToPremiumOwner(
+    premiumRoomKeys: Set<string>,
+    accountingObjectId: number,
+    propertyId: number,
+    roomName: string | undefined,
+): boolean {
+    const n = roomName?.trim();
+    if (!n) return false;
+    for (const oid of [accountingObjectId, propertyId]) {
+        if (!Number.isFinite(oid)) continue;
+        if (premiumRoomKeys.has(`${oid}:*`)) return true;
+        if (premiumRoomKeys.has(`${oid}:${n}`)) return true;
+    }
+    return false;
+}
+
+/**
+ * Поля связи с бронью.
+ * `autoCreated.bookingId` — всегда (источник автоучёта).
+ * `bookingId` на проводке — только если у правила включена привязка.
+ */
 function buildAutoBookingLinkFields(
     bookingId: number,
     ruleIdStr: string | undefined,
-    categoryDoc: AccountancyCategory | null | undefined,
+    linkToBooking: boolean,
 ): { bookingId?: number; autoCreated: AutoCreatedMeta } {
     const autoCreated: AutoCreatedMeta = {
         ...(ruleIdStr ? { ruleId: ruleIdStr } : {}),
         bookingId,
     };
-    if (categoryHasNoBookingGroupBinding(categoryDoc)) {
-        return { autoCreated };
+    if (linkToBooking) return { bookingId, autoCreated };
+    return { autoCreated };
+}
+
+async function insertOrIncrementAutoLedgerRow(params: {
+    db: Db;
+    collection: Collection;
+    collectionName: 'expenses' | 'incomes';
+    categoryType: 'expense' | 'income';
+    duplicateParams: {
+        objectId: number;
+        category: string;
+        categoryId?: string | null;
+        roomName: string | null | undefined;
+        reportMonth: unknown;
+        bookingId?: number | null;
+    };
+    preferredRuleId?: string;
+    quantity: number;
+    buildDoc: () => Promise<Record<string, unknown>>;
+}): Promise<'created' | 'incremented' | 'skipped'> {
+    const resolution = await resolveAutoAccountingDuplicate(
+        params.db,
+        params.collectionName,
+        params.categoryType,
+        params.duplicateParams,
+        params.preferredRuleId,
+    );
+    if (resolution.action === 'increment') {
+        const addQty = Math.max(1, Math.floor(params.quantity) || 1);
+        await params.collection.updateOne(
+            { _id: resolution.existingId },
+            {
+                $inc: { quantity: addQty },
+                $set: { updatedAt: new Date() },
+            },
+        );
+        return 'incremented';
     }
-    return { bookingId, autoCreated };
+    if (resolution.action === 'skip') return 'skipped';
+    await params.collection.insertOne((await params.buildDoc()) as any);
+    return 'created';
 }
 
 export type RunRulesForBookingsOptions = {
-    /** Только правила с привязкой к брони (без групп «Общие» / no-booking). */
+    /** Только правила с linkToBooking !== false. */
     bookingLinkedOnly?: boolean;
     /**
      * Создавать проводки только с этими reportMonth (YYYY-MM).
@@ -239,6 +328,18 @@ export async function runRulesForBookings(
     const rules = await rulesCollection.find({}).sort({ order: 1 }).toArray();
     const closedPeriodsCache = await getClosedPeriodsCache(db);
 
+    const needsPremiumOwnerFilter = rules.some((r) => r.premiumOwnersOnly === true);
+    const premiumOwnerRoomKeys = needsPremiumOwnerFilter
+        ? buildPremiumOwnerRoomKeySet(
+              (await usersCollection
+                  .find(
+                      { role: 'owner', accountType: 'premium' },
+                      { projection: { objects: 1 } },
+                  )
+                  .toArray()) as { objects?: { id?: number; rooms?: (string | number)[] }[] }[],
+          )
+        : new Set<string>();
+
     const roomTypeIdToPropertyId = await buildRoomTypeIdToPropertyIdMap(db);
 
     /** Правило с objectId = roomType или legacy property должно совпасть с propertyId брони. */
@@ -273,35 +374,6 @@ export async function runRulesForBookings(
 
     const categoryPriceCache = new Map<string, number>();
     const ruleCategoryCache = new Map<string, NormalizedTransactionCategory>();
-    const ruleCategoryDocCache = new Map<string, AccountancyCategory | null>();
-
-    const resolveRuleCategoryDoc = async (
-        rule: AutoAccountingRule & { _id?: ObjectId },
-    ): Promise<AccountancyCategory | null> => {
-        const cacheKey = `${rule.ruleType}|${rule.categoryId ?? ''}|${rule.category}`;
-        const cached = ruleCategoryDocCache.get(cacheKey);
-        if (cached !== undefined) return cached;
-
-        let cat: AccountancyCategory | null = null;
-        if (rule.categoryId) {
-            try {
-                cat = (await categoriesCollection.findOne({
-                    _id: new ObjectId(rule.categoryId),
-                    type: rule.ruleType,
-                })) as AccountancyCategory | null;
-            } catch {
-                /* invalid id — fallback by name */
-            }
-        }
-        if (!cat) {
-            cat = (await categoriesCollection.findOne({
-                name: rule.category,
-                type: rule.ruleType,
-            })) as AccountancyCategory | null;
-        }
-        ruleCategoryDocCache.set(cacheKey, cat);
-        return cat;
-    };
 
     const resolveRuleCategory = async (
         rule: AutoAccountingRule & { _id?: ObjectId },
@@ -502,8 +574,20 @@ export async function runRulesForBookings(
             if (ruleRoomName !== undefined && ruleRoomName !== 'all' && ruleRoomName !== bookingUnitName) continue;
             if (!matchRoomMetadata(rule, bookingPropertyId, accountingObjectId, bookingUnitName)) continue;
 
-            const categoryDoc = await resolveRuleCategoryDoc(rule);
-            if (bookingLinkedOnly && categoryHasNoBookingGroupBinding(categoryDoc)) {
+            if (
+                rule.premiumOwnersOnly === true &&
+                !bookingRoomBelongsToPremiumOwner(
+                    premiumOwnerRoomKeys,
+                    accountingObjectId,
+                    bookingPropertyId,
+                    bookingUnitName,
+                )
+            ) {
+                continue;
+            }
+
+            const linkToBooking = ruleLinksTransactionToBooking(rule);
+            if (bookingLinkedOnly && !linkToBooking) {
                 rulesSkipped++;
                 continue;
             }
@@ -519,7 +603,7 @@ export async function runRulesForBookings(
                 bookingUnitName,
             );
             const ruleIdStr = rule._id ? (rule._id as ObjectId).toString() : undefined;
-            const autoBookingFields = buildAutoBookingLinkFields(bid, ruleIdStr, categoryDoc);
+            const autoBookingFields = buildAutoBookingLinkFields(bid, ruleIdStr, linkToBooking);
             const resolvedSource = resolveAutoRuleSourceRecipient(rule.source, accountingObjectId, bookingUnitName);
             const resolvedRecipient = resolveAutoRuleSourceRecipient(rule.recipient, accountingObjectId, bookingUnitName);
             const sourceRecipientFields =
@@ -542,41 +626,45 @@ export async function runRulesForBookings(
                     ) {
                         continue;
                     }
-                    if (
-                        await hasDuplicateForForbidCategory(db, 'expenses', 'expense', {
-                            objectId: accountingObjectId,
-                            category: categoryFields.category,
-                            categoryId: categoryFields.categoryId ?? null,
-                            roomName: bookingUnitName ?? null,
-                            reportMonth: reportMonthBooking,
-                            bookingId: bid,
-                        })
-                    ) {
-                        continue;
-                    }
                     try {
-                        await expensesCollection.insertOne({
-                            recordType: 'expense',
-                            objectId: accountingObjectId,
-                            roomName: bookingUnitName ?? null,
-                            ...autoBookingFields,
-                            ...sourceRecipientFields,
-                            categoryId: categoryFields.categoryId,
-                            category: categoryFields.category,
-                            amount,
+                        const outcome = await insertOrIncrementAutoLedgerRow({
+                            db,
+                            collection: expensesCollection,
+                            collectionName: 'expenses',
+                            categoryType: 'expense',
+                            duplicateParams: {
+                                objectId: accountingObjectId,
+                                category: categoryFields.category,
+                                categoryId: categoryFields.categoryId ?? null,
+                                roomName: bookingUnitName ?? null,
+                                reportMonth: reportMonthBooking,
+                                bookingId: linkToBooking ? bid : null,
+                            },
+                            preferredRuleId: ruleIdStr,
                             quantity,
-                            date: arrival,
-                            comment: '',
-                            status: 'draft',
-                            reportMonth: reportMonthBooking,
-                            attachments: [],
-                            accountantId: effectiveAccountantId,
-                            accountantName,
-                            createdAt: new Date(),
-                            includeInSynthetic: false,
-                            transactionNumber: await allocateTransactionNumber(db),
-                        } as any);
-                        expensesCreated++;
+                            buildDoc: async () => ({
+                                recordType: 'expense',
+                                objectId: accountingObjectId,
+                                roomName: bookingUnitName ?? null,
+                                ...autoBookingFields,
+                                ...sourceRecipientFields,
+                                categoryId: categoryFields.categoryId,
+                                category: categoryFields.category,
+                                amount,
+                                quantity,
+                                date: arrival,
+                                comment: '',
+                                status: 'draft',
+                                reportMonth: reportMonthBooking,
+                                attachments: [],
+                                accountantId: effectiveAccountantId,
+                                accountantName,
+                                createdAt: new Date(),
+                                includeInSynthetic: false,
+                                transactionNumber: await allocateTransactionNumber(db),
+                            }),
+                        });
+                        if (outcome === 'created' || outcome === 'incremented') expensesCreated++;
                     } catch (e) {
                         errors.push(`Расход по брони ${bid}, правило ${categoryFields.category}: ${(e as Error).message}`);
                     }
@@ -594,41 +682,45 @@ export async function runRulesForBookings(
                         ) {
                             continue;
                         }
-                        if (
-                            await hasDuplicateForForbidCategory(db, 'expenses', 'expense', {
-                                objectId: accountingObjectId,
-                                category: categoryFields.category,
-                                categoryId: categoryFields.categoryId ?? null,
-                                roomName: bookingUnitName ?? null,
-                                reportMonth,
-                                bookingId: bid,
-                            })
-                        ) {
-                            continue;
-                        }
                         try {
-                            await expensesCollection.insertOne({
-                                recordType: 'expense',
-                                objectId: accountingObjectId,
-                                roomName: bookingUnitName ?? null,
-                                ...autoBookingFields,
-                                ...sourceRecipientFields,
-                                categoryId: categoryFields.categoryId,
-                                category: categoryFields.category,
-                                amount,
+                            const outcome = await insertOrIncrementAutoLedgerRow({
+                                db,
+                                collection: expensesCollection,
+                                collectionName: 'expenses',
+                                categoryType: 'expense',
+                                duplicateParams: {
+                                    objectId: accountingObjectId,
+                                    category: categoryFields.category,
+                                    categoryId: categoryFields.categoryId ?? null,
+                                    roomName: bookingUnitName ?? null,
+                                    reportMonth,
+                                    bookingId: linkToBooking ? bid : null,
+                                },
+                                preferredRuleId: ruleIdStr,
                                 quantity,
-                                date,
-                                comment: '',
-                                status: 'draft',
-                                reportMonth,
-                                attachments: [],
-                                accountantId: effectiveAccountantId,
-                                accountantName,
-                                createdAt: new Date(),
-                                includeInSynthetic: false,
-                                transactionNumber: await allocateTransactionNumber(db),
-                            } as any);
-                            expensesCreated++;
+                                buildDoc: async () => ({
+                                    recordType: 'expense',
+                                    objectId: accountingObjectId,
+                                    roomName: bookingUnitName ?? null,
+                                    ...autoBookingFields,
+                                    ...sourceRecipientFields,
+                                    categoryId: categoryFields.categoryId,
+                                    category: categoryFields.category,
+                                    amount,
+                                    quantity,
+                                    date,
+                                    comment: '',
+                                    status: 'draft',
+                                    reportMonth,
+                                    attachments: [],
+                                    accountantId: effectiveAccountantId,
+                                    accountantName,
+                                    createdAt: new Date(),
+                                    includeInSynthetic: false,
+                                    transactionNumber: await allocateTransactionNumber(db),
+                                }),
+                            });
+                            if (outcome === 'created' || outcome === 'incremented') expensesCreated++;
                         } catch (e) {
                             errors.push(`Расход по брони ${bid}, ${reportMonth}, правило ${categoryFields.category}: ${(e as Error).message}`);
                         }
@@ -646,41 +738,45 @@ export async function runRulesForBookings(
                     ) {
                         continue;
                     }
-                    if (
-                        await hasDuplicateForForbidCategory(db, 'incomes', 'income', {
-                            objectId: accountingObjectId,
-                            category: categoryFields.category,
-                            categoryId: categoryFields.categoryId ?? null,
-                            roomName: bookingUnitName ?? null,
-                            reportMonth: reportMonthBookingInc,
-                            bookingId: bid,
-                        })
-                    ) {
-                        continue;
-                    }
                     try {
-                        await incomesCollection.insertOne({
-                            recordType: 'income',
-                            objectId: accountingObjectId,
-                            roomName: bookingUnitName ?? null,
-                            ...autoBookingFields,
-                            ...sourceRecipientFields,
-                            categoryId: categoryFields.categoryId,
-                            category: categoryFields.category,
-                            amount,
+                        const outcome = await insertOrIncrementAutoLedgerRow({
+                            db,
+                            collection: incomesCollection,
+                            collectionName: 'incomes',
+                            categoryType: 'income',
+                            duplicateParams: {
+                                objectId: accountingObjectId,
+                                category: categoryFields.category,
+                                categoryId: categoryFields.categoryId ?? null,
+                                roomName: bookingUnitName ?? null,
+                                reportMonth: reportMonthBookingInc,
+                                bookingId: linkToBooking ? bid : null,
+                            },
+                            preferredRuleId: ruleIdStr,
                             quantity,
-                            date: arrival,
-                            comment: '',
-                            status: 'draft',
-                            reportMonth: reportMonthBookingInc,
-                            attachments: [],
-                            accountantId: effectiveAccountantId,
-                            accountantName,
-                            createdAt: new Date(),
-                            includeInSynthetic: false,
-                            transactionNumber: await allocateTransactionNumber(db),
-                        } as any);
-                        incomesCreated++;
+                            buildDoc: async () => ({
+                                recordType: 'income',
+                                objectId: accountingObjectId,
+                                roomName: bookingUnitName ?? null,
+                                ...autoBookingFields,
+                                ...sourceRecipientFields,
+                                categoryId: categoryFields.categoryId,
+                                category: categoryFields.category,
+                                amount,
+                                quantity,
+                                date: arrival,
+                                comment: '',
+                                status: 'draft',
+                                reportMonth: reportMonthBookingInc,
+                                attachments: [],
+                                accountantId: effectiveAccountantId,
+                                accountantName,
+                                createdAt: new Date(),
+                                includeInSynthetic: false,
+                                transactionNumber: await allocateTransactionNumber(db),
+                            }),
+                        });
+                        if (outcome === 'created' || outcome === 'incremented') incomesCreated++;
                     } catch (e) {
                         errors.push(`Доход по брони ${bid}, правило ${categoryFields.category}: ${(e as Error).message}`);
                     }
@@ -698,41 +794,45 @@ export async function runRulesForBookings(
                         ) {
                             continue;
                         }
-                        if (
-                            await hasDuplicateForForbidCategory(db, 'incomes', 'income', {
-                                objectId: accountingObjectId,
-                                category: categoryFields.category,
-                                categoryId: categoryFields.categoryId ?? null,
-                                roomName: bookingUnitName ?? null,
-                                reportMonth,
-                                bookingId: bid,
-                            })
-                        ) {
-                            continue;
-                        }
                         try {
-                            await incomesCollection.insertOne({
-                                recordType: 'income',
-                                objectId: accountingObjectId,
-                                roomName: bookingUnitName ?? null,
-                                ...autoBookingFields,
-                                ...sourceRecipientFields,
-                                categoryId: categoryFields.categoryId,
-                                category: categoryFields.category,
-                                amount,
+                            const outcome = await insertOrIncrementAutoLedgerRow({
+                                db,
+                                collection: incomesCollection,
+                                collectionName: 'incomes',
+                                categoryType: 'income',
+                                duplicateParams: {
+                                    objectId: accountingObjectId,
+                                    category: categoryFields.category,
+                                    categoryId: categoryFields.categoryId ?? null,
+                                    roomName: bookingUnitName ?? null,
+                                    reportMonth,
+                                    bookingId: linkToBooking ? bid : null,
+                                },
+                                preferredRuleId: ruleIdStr,
                                 quantity,
-                                date,
-                                comment: '',
-                                status: 'draft',
-                                reportMonth,
-                                attachments: [],
-                                accountantId: effectiveAccountantId,
-                                accountantName,
-                                createdAt: new Date(),
-                                includeInSynthetic: false,
-                                transactionNumber: await allocateTransactionNumber(db),
-                            } as any);
-                            incomesCreated++;
+                                buildDoc: async () => ({
+                                    recordType: 'income',
+                                    objectId: accountingObjectId,
+                                    roomName: bookingUnitName ?? null,
+                                    ...autoBookingFields,
+                                    ...sourceRecipientFields,
+                                    categoryId: categoryFields.categoryId,
+                                    category: categoryFields.category,
+                                    amount,
+                                    quantity,
+                                    date,
+                                    comment: '',
+                                    status: 'draft',
+                                    reportMonth,
+                                    attachments: [],
+                                    accountantId: effectiveAccountantId,
+                                    accountantName,
+                                    createdAt: new Date(),
+                                    includeInSynthetic: false,
+                                    transactionNumber: await allocateTransactionNumber(db),
+                                }),
+                            });
+                            if (outcome === 'created' || outcome === 'incremented') incomesCreated++;
                         } catch (e) {
                             errors.push(`Доход по брони ${bid}, ${reportMonth}, правило ${categoryFields.category}: ${(e as Error).message}`);
                         }

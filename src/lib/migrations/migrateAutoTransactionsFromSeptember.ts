@@ -99,7 +99,7 @@ export async function runAutoTransactionsMigrationBatch(
         };
     }
 
-    const result = await runRulesForBookings(batch, accountantId, { bookingLinkedOnly: true });
+    const result = await runRulesForBookings(batch, accountantId);
     return {
         arrivalFrom: preview.arrivalFrom,
         bookingsProcessed: batch.length,

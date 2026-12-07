@@ -125,6 +125,32 @@ export function bookingBelongsToAccountancyObjectGroup(
     return groupMembers.some((m) => bp === m.propertyId || bp === m.id);
 }
 
+/** YYYY-MM выезда брони (Beds24 departure). */
+export function bookingDepartureReportMonth(booking: {
+    departure?: string | null;
+}): string | null {
+    const raw = booking.departure != null ? String(booking.departure).trim() : '';
+    if (!raw) return null;
+    const iso = raw.match(/^(\d{4})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}`;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return null;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Пустую бронь (без проводок) в сводке месяца показываем только если выезд в этом YYYY-MM.
+ * Заезд в декабре / выезд в январе → только январь.
+ */
+export function bookingEmptyGroupBelongsToReportMonth(
+    booking: { departure?: string | null },
+    reportMonth: string | null | undefined,
+): boolean {
+    const month = (reportMonth ?? '').trim();
+    if (!/^\d{4}-\d{2}$/.test(month)) return false;
+    return bookingDepartureReportMonth(booking) === month;
+}
+
 /**
  * Стабильная метка комнаты брони в модели сводки (`Object.roomTypes` = юниты).
  *

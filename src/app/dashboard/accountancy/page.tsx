@@ -108,6 +108,7 @@ import { normalizeMongoIdString } from "@/lib/mongoId";
 import { buildAccountancyRoomHighlightMap } from "@/lib/accountancyObjectRoomRowHighlight";
 import {
     bookingBelongsToAccountancyObjectGroup,
+    bookingEmptyGroupBelongsToReportMonth,
     bookingMatchesAccountancyRoomFilter,
     mergeRoomsForAccountancyObjectGroup,
     recordObjectMatchesAccountancySelection,
@@ -1612,12 +1613,19 @@ export default function Page() {
             sortRowsByAccountancyCategoryOrder(gRows, BOOKING_GROUP_CATEGORY_ORDER);
         }
 
-        /** Брони выбранного месяца без проводок в текущем фильтре — отдельная пустая группа. */
+        /**
+         * Брони без проводок в текущем фильтре — пустая группа.
+         * Только если выезд попадает в выбранный месяц отчёта (не по overlap заезда).
+         */
+        const emptyBookingReportMonth =
+            (selectedMonth ?? '').trim() || commissionCalculationMonthKey;
         for (const booking of monthBookingsForReportMonth) {
             const id = normalizeUnitOrRoomId(booking.id);
             if (id == null) continue;
             const key = `b-${id}`;
-            if (!map.has(key)) map.set(key, []);
+            if (map.has(key)) continue;
+            if (!bookingEmptyGroupBelongsToReportMonth(booking, emptyBookingReportMonth)) continue;
+            map.set(key, []);
         }
 
         const bookingGroupSortTime = (key: string, gRows: OperationRow[]): number => {
@@ -1912,6 +1920,7 @@ export default function Page() {
         monthBookingsForReportMonth,
         bookingsMergedForLabels,
         selectedRoomId,
+        selectedMonth,
         t,
         roomsForSelectedObject,
         selectedObject,
