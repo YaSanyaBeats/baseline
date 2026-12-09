@@ -2,12 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { Alert, Box, CircularProgress } from '@mui/material';
-import { useSession } from 'next-auth/react';
 import { useTranslation } from '@/i18n/useTranslation';
 import { useUser } from '@/providers/UserProvider';
 import { useObjects } from '@/providers/ObjectsProvider';
 import { apiClient, getApiUrl } from '@/lib/api-client';
-import { isAdminImpersonatingOwner } from '@/lib/impersonationAccess';
 import OwnerBalanceDialog, { type OwnerBalanceLedgerRow } from '@/components/accountancy/OwnerBalanceDialog';
 import type { Expense, Income } from '@/lib/types';
 
@@ -19,16 +17,13 @@ type StatisticsPayload = {
 
 export default function StatisticsPage() {
     const { t } = useTranslation();
-    const { data: session } = useSession();
     const { user } = useUser();
     const { objects } = useObjects();
     const [data, setData] = useState<StatisticsPayload | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(false);
 
-    const canAccess =
-        (user?.role === 'owner' && user?.accountType === 'premium') ||
-        isAdminImpersonatingOwner(session);
+    const canAccess = user?.role === 'owner' && user?.accountType === 'premium';
 
     useEffect(() => {
         if (!canAccess) {

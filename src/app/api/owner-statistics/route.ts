@@ -10,7 +10,6 @@ import {
     resolveOwnerBalanceCanonicalCategoryName,
 } from '@/lib/ownerBalanceCategories';
 import { normalizeMongoIdString } from '@/lib/mongoId';
-import { isAdminImpersonatingOwner } from '@/lib/impersonationAccess';
 import type { AccountancyCategory, UserObject } from '@/lib/types';
 
 type SessionUser = {
@@ -75,7 +74,7 @@ export async function GET() {
             );
         }
         const isPremiumOwner = user.role === 'owner' && user.accountType === 'premium';
-        if (!isPremiumOwner && !isAdminImpersonatingOwner(session)) {
+        if (!isPremiumOwner) {
             return NextResponse.json(
                 { success: false, message: 'Недостаточно прав' },
                 { status: 403 }

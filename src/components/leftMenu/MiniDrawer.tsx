@@ -29,7 +29,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 import { useSession } from 'next-auth/react';
 import Button from '@mui/material/Button';
 import { stopImpersonation } from '@/lib/auth';
-import { canAccessReports, isAdminImpersonatingOwner } from '@/lib/impersonationAccess';
+import { canAccessReports } from '@/lib/impersonationAccess';
 import type { Session } from 'next-auth';
 
 const drawerWidth = 240;
@@ -43,7 +43,7 @@ type MenuItem = {
     showOnlyWhenHasCashflow?: boolean;
     /** Только для владельца или админа, вошедшего под владельцем. */
     showOnlyWhenCanAccessReports?: boolean;
-    /** Пункт у владельца Premium и у админа, вошедшего под владельцем. */
+    /** Пункт только у владельца с accountType premium (в т.ч. при impersonation). */
     showForPremium?: boolean;
 };
 
@@ -243,11 +243,8 @@ function DrawerMenu(props: {
                 return canAccessReports(session, { isOwner });
             }
             if (menuElem.showOnlyWhenHasCashflow) return Boolean(user.hasCashflow);
-            if (
-                menuElem.showForPremium &&
-                ((isOwner && isPremiumAccount) || isAdminImpersonatingOwner(session))
-            ) {
-                return true;
+            if (menuElem.showForPremium) {
+                return isOwner && isPremiumAccount;
             }
             if (menuElem.roles.length === 0) return false;
             return menuElem.roles.includes(user.role);
